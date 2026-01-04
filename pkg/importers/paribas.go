@@ -200,8 +200,9 @@ func (p *Paribas) parseRow(
 	extractor ParibasDataExtractor,
 	message *Message,
 ) *Transaction {
+	txID := uuid.NewString()
 	tx := &Transaction{
-		ID:                          uuid.NewString(),
+		ID:                          txID,
 		Type:                        0,
 		SourceAmount:                decimal.Decimal{},
 		SourceCurrency:              "",
@@ -217,19 +218,22 @@ func (p *Paribas) parseRow(
 		OriginalMessage:             message,
 	}
 
-	tx.DeduplicationKeys = append(tx.DeduplicationKeys, p.extractFromCellV1(row.Cells))
+	// Add UUID to deduplication key to ensure each row is unique,
+	tx.DeduplicationKeys = append(tx.DeduplicationKeys, p.extractFromCellV1(row.Cells)+"$$"+txID)
 
 	data, parseErr := extractor.Extract(ctx, row.Cells)
 	if parseErr != nil {
 		tx.ParsingError = parseErr
-		tx.Raw = p.extractFromCellV1(row.Cells)
+		tx.Raw = p.extractFromCellV1(row.Cells) + "$$UUID:" + txID
 		return tx
 	}
 
 	tx.Date = data.Date
 	tx.DateFromMessage = data.DateFromMessage
 	tx.OriginalTxType = data.TransactionType
-	tx.Raw = p.extractFromCellV1(row.Cells)
+	// Include UUID in Raw to ensure each row gets a unique hash,
+	// even if transaction data is identical
+	tx.Raw = p.extractFromCellV1(row.Cells) + "$$UUID:" + txID
 	tx.Description = data.Description
 
 	var transactionType = data.TransactionType
@@ -294,6 +298,16 @@ func (p *Paribas) parseRow(
 		tx.SourceAccount = destinationAccount
 
 		skipExtraChecks = true
+	case "Odsetki":
+		tx.Type = TransactionTypeIncome
+		tx.DestinationAccount = account
+		tx.DestinationAmount = amountParsed.Abs()
+		tx.DestinationCurrency = currency
+
+		tx.SourceCurrency = currency
+		tx.SourceAmount = amountParsed.Abs()
+
+		skipExtraChecks = true
 	case "Przelew wychodzący", "Przelew na telefon", "Spłata karty":
 		tx.Type = TransactionTypeRemoteTransfer
 		tx.DestinationAccount = destinationAccount
@@ -320,6 +334,7 @@ func (p *Paribas) parseRow(
 			tx.OriginalNadawcaName,
 			tx.OriginalTxType,
 			transactionType,
+			txID, // Add UUID to make each transaction unique for deduplication
 		}, "$$"),
 	)
 
